@@ -1,0 +1,51 @@
+name: devsecops
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  TRIVY: aquasec/trivy:0.69.3   # versione fissata. In produzione: per digest, da un mirror interno in ACR
+
+jobs:
+  sast:                                   # SAST con CodeQL: i risultati vanno nella scheda Security
+    runs-on: ubuntu-latest
+    permissions:
+      security-events: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: github/codeql-action/init@v4      # se v4 non risulta disponibile, usa @v3 (anche per analyze)
+        with: { languages: python, build-mode: none }
+      - uses: github/codeql-action/analyze@v4
+
+  build-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: IaC scan del Dockerfile (solo report)
+        run: docker run --rm -v "$PWD:/src" $TRIVY config --exit-code 0 /src
+
+      - name: Build dell'immagine
+        run: docker build -t devsecops-lab:${{ github.sha }} .
+
+      - name: Container scan con quality gate (Critical/High correggibili)
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock $TRIVY image \
+            --severity CRITICAL,HIGH --ignore-unfixed --exit-code 1 \
+            devsecops-lab:${{ github.sha }}
+
+      - name: SBOM CycloneDX
+        if: always()                      # l'SBOM si genera anche se il gate fallisce
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD:/out" $TRIVY image \
+            --format cyclonedx --output /out/sbom.cdx.json devsecops-lab:${{ github.sha }}
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: sbom, path: sbom.cdx.json }
